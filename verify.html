@@ -10,37 +10,50 @@
 <script>
 const canvas=document.querySelector('canvas'),panel=document.querySelector('section'),statusLine=document.querySelector('[role=status]'),bar=document.querySelector('progress');
 async function run(){
-const manifest={"list":[["Journey-0.bin",20971520],["Journey-1.bin",20971520],["Journey-2.bin",20971520],["Journey-3.bin",20971520],["Journey-4.bin",20971520],["Journey-5.bin",20971520],["Journey-6.bin",3719755]],"length":313947420,"scene":12157300};
+const manifest={"list":[["Journey-0.bin",20971520],["Journey-1.bin",20971520],["Journey-2.bin",20971520],["Journey-3.bin",20971520],["Journey-4.bin",20971520],["Journey-5.bin",20971520],["Journey-6.bin",3719755]],"length":313947420};
 let count=0,next=0,chunks=[],sum=manifest.list.reduce((n,x)=>n+x[1],0);
 let tasks=[],step=2*1024*1024;
 for(const [name,size] of manifest.list){
  for(let start=0;start<size;start+=step)tasks.push({name,size,start,end:Math.min(start+step,size)-1})
 }
-let complete=new Map();
+let complete=new Map(),cache;
+try{cache=await caches.open('passinglight-e8e0a2c')}catch{}
+
 function update(n){count+=n;bar.value=70*count/sum;statusLine.textContent='Loading chapters · '+Math.round(count/1e6)+' / '+Math.round(sum/1e6)+' MB'}
 async function worker(){
 while(next<tasks.length){
 const i=next++,{name,size,start,end}=tasks[i];
 if(complete.has(name))continue;
+const cacheKey=name+'?chunk='+start;
+if(cache){
+ try{const cached=await cache.match(cacheKey);if(cached){const b=await cached.blob();if(b.size===end-start+1){chunks[i]=b;update(b.size);continue}}}catch{}
+}
 for(let attempt=0;attempt<5;attempt++){
 try{
-const url=name+'?block='+start+(attempt?'&retry='+attempt:'');
-const response=await fetch(url,{headers:{Range:'bytes='+start+'-'+end}});
+const url=attempt===0?name:name+'?retry='+attempt;
+const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),18000);
+let response,bytes;
+try{
+response=await fetch(url,{headers:{Range:'bytes='+start+'-'+end},signal:controller.signal});
+if(response.ok)bytes=await response.blob();
+}finally{clearTimeout(timer)}
 if(!response.ok)throw Error(name+' HTTP '+response.status);
-const bytes=await response.blob();
+
 if(response.status===200&&bytes.size===size){
  if(!complete.has(name)){complete.set(name,bytes);update(size)}
  break
 }
 if(response.status!==206||bytes.size!==end-start+1||response.headers.get('content-range')!=='bytes '+start+'-'+end+'/'+size)throw Error('Unexpected range '+response.status+' '+bytes.size+' '+response.headers.get('content-range'));
-chunks[i]=bytes;update(bytes.size);break;
+chunks[i]=bytes;update(bytes.size);
+if(cache){try{await cache.put(cacheKey,new Response(bytes))}catch{cache=null}}
+break;
 }catch(err){
  console.warn(name,start,attempt,String(err));
  if(attempt===4)throw Error(name+' at '+start+': '+err);
  await new Promise(r=>setTimeout(r,450*(1+attempt)));
 }
 }}}
-await Promise.all([worker(),worker()]);
+await Promise.all([worker(),worker(),worker()]);
 chunks=manifest.list.map(([name])=>complete.get(name)||new Blob(chunks.filter((b,i)=>tasks[i].name===name)));
 complete.clear();
 statusLine.textContent='Unpacking the valley, sea and tree…';
@@ -51,8 +64,8 @@ if(pos!==bytes.length)throw Error('Game data incomplete');
 
 const route=new URLSearchParams(location.search).get('chapter');
 if(route==='2'||route==='3'){
- if(new TextDecoder().decode(bytes.slice(manifest.scene,manifest.scene+7))!=='Level01')throw Error('Unexpected scene entry');
- bytes[manifest.scene+6]=route.charCodeAt(0);
+ if(new TextDecoder().decode(bytes.slice(12157300,12157300+7))!=='Level01')throw Error('Unexpected scene entry');
+ bytes[12157300+6]=route.charCodeAt(0);
 }
 statusLine.textContent='Starting Unity…';
 const config={journeyData:Promise.resolve(bytes),dataUrl:'Journey-0.bin',frameworkUrl:'JourneyWebGL.framework.js.unityweb',codeUrl:'JourneyWebGL.wasm.unityweb',streamingAssetsUrl:'StreamingAssets',companyName:'SWE305 Team',productName:'Game-Design',productVersion:'1.0',devicePixelRatio:1,showBanner:(msg,type)=>{if(type==='error')fail(msg);else console.warn(msg)}};
